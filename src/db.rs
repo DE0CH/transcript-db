@@ -148,14 +148,15 @@ impl TranscriptDb {
     }
 
     pub async fn upsert_session(&self, session_id: &str, req: &SessionUpsert) -> Result<Value> {
-        let title = req
-            .title
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(session_id);
-        let harness = req.harness.as_deref().unwrap_or("unknown");
+        let title = pg_clean(
+            req.title
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(session_id),
+        );
+        let harness = pg_clean(req.harness.as_deref().unwrap_or("unknown"));
         let state = normalize_state(req.state.as_deref().unwrap_or("archive"));
-        let meta = req.meta.clone().unwrap_or_else(|| json!({}));
+        let meta = pg_clean_json(req.meta.clone().unwrap_or_else(|| json!({})));
 
         let row = sqlx::query(
             r#"
@@ -175,18 +176,18 @@ impl TranscriptDb {
             RETURNING id, title, harness, host, state, date, cwd, model, dir, updated_at
             "#,
         )
-        .bind(session_id)
-        .bind(title)
-        .bind(harness)
-        .bind(&req.host)
+        .bind(pg_clean(session_id))
+        .bind(&title)
+        .bind(&harness)
+        .bind(pg_clean_opt(req.host.as_deref()))
         .bind(state)
-        .bind(&req.date)
-        .bind(&req.cwd)
-        .bind(&req.model)
-        .bind(&req.dir)
+        .bind(pg_clean_opt(req.date.as_deref()))
+        .bind(pg_clean_opt(req.cwd.as_deref()))
+        .bind(pg_clean_opt(req.model.as_deref()))
+        .bind(pg_clean_opt(req.dir.as_deref()))
         .bind(&meta)
-        .bind(req.title.as_deref().unwrap_or(""))
-        .bind(&req.harness)
+        .bind(pg_clean(req.title.as_deref().unwrap_or("")))
+        .bind(pg_clean_opt(req.harness.as_deref()))
         .bind(req.state.as_deref().map(normalize_state))
         .fetch_one(&self.pool)
         .await?;
@@ -268,22 +269,26 @@ impl TranscriptDb {
         })
         .await??;
 
-        let derived_title = session_hint
-            .title
-            .clone()
-            .or_else(|| extracted.meta.title.clone())
-            .unwrap_or_else(|| session_id.to_string());
-        let derived_harness = session_hint
-            .harness
-            .clone()
-            .or_else(|| extracted.meta.detected_harness.clone())
-            .unwrap_or_else(|| {
-                if format == TranscriptFormat::Doc {
-                    "doc".to_string()
-                } else {
-                    format.as_str().to_string()
-                }
-            });
+        let derived_title = pg_clean(
+            &session_hint
+                .title
+                .clone()
+                .or_else(|| extracted.meta.title.clone())
+                .unwrap_or_else(|| session_id.to_string()),
+        );
+        let derived_harness = pg_clean(
+            &session_hint
+                .harness
+                .clone()
+                .or_else(|| extracted.meta.detected_harness.clone())
+                .unwrap_or_else(|| {
+                    if format == TranscriptFormat::Doc {
+                        "doc".to_string()
+                    } else {
+                        format.as_str().to_string()
+                    }
+                }),
+        );
         let derived_date = session_hint
             .date
             .clone()
@@ -314,18 +319,18 @@ impl TranscriptDb {
         .bind(session_id)
         .bind(&derived_title)
         .bind(&derived_harness)
-        .bind(&session_hint.host)
+        .bind(pg_clean_opt(session_hint.host.as_deref()))
         .bind(state)
-        .bind(&derived_date)
+        .bind(pg_clean_opt(derived_date.as_deref()))
         .bind(extracted.meta.first_ts.as_deref().and_then(valid_rfc3339))
         .bind(extracted.meta.last_ts.as_deref().and_then(valid_rfc3339))
-        .bind(session_hint.cwd.as_deref().or(extracted.meta.cwd.as_deref()))
-        .bind(session_hint.model.as_deref().or(extracted.meta.model.as_deref()))
-        .bind(&session_hint.dir)
-        .bind(session_hint.meta.clone().unwrap_or_else(|| json!({})))
-        .bind(session_hint.title.as_deref().unwrap_or(""))
-        .bind(extracted.meta.title.as_deref().unwrap_or(""))
-        .bind(session_hint.harness.as_deref())
+        .bind(pg_clean_opt(session_hint.cwd.as_deref().or(extracted.meta.cwd.as_deref())))
+        .bind(pg_clean_opt(session_hint.model.as_deref().or(extracted.meta.model.as_deref())))
+        .bind(pg_clean_opt(session_hint.dir.as_deref()))
+        .bind(pg_clean_json(session_hint.meta.clone().unwrap_or_else(|| json!({}))))
+        .bind(pg_clean(session_hint.title.as_deref().unwrap_or("")))
+        .bind(pg_clean(extracted.meta.title.as_deref().unwrap_or("")))
+        .bind(pg_clean_opt(session_hint.harness.as_deref()))
         .bind(session_hint.state.as_deref().map(normalize_state))
         .execute(&mut *tx)
         .await?;
@@ -378,13 +383,14 @@ impl TranscriptDb {
         if !extracted.meta.relay {
             let spaced_title = cjk_space(&derived_title);
             for c in &extracted.chunks {
+                let clean_text = pg_clean(&c.text);
                 let c_date = c
                     .ts
                     .as_deref()
                     .filter(|t| t.len() >= 10)
-                    .map(|t| t[..10].to_string())
-                    .or_else(|| derived_date.clone());
-                let spaced_text = cjk_space(&c.text);
+                    .map(|t| pg_clean(&t[..10]))
+                    .or_else(|| pg_clean_opt(derived_date.as_deref()));
+                let spaced_text = cjk_space(&clean_text);
 
                 sqlx::query(
                     r#"
@@ -400,10 +406,10 @@ impl TranscriptDb {
                 .bind(&c.kind)
                 .bind(c.line_from)
                 .bind(c.line_to)
-                .bind(&c.ts)
+                .bind(pg_clean_opt(c.ts.as_deref()))
                 .bind(&c_date)
                 .bind(&derived_title)
-                .bind(&c.text)
+                .bind(&clean_text)
                 .bind(&c.hash)
                 .bind(&spaced_title)
                 .bind(&spaced_text)
@@ -423,7 +429,7 @@ impl TranscriptDb {
                 .bind(&c.hash)
                 .bind(&self.embed_model)
                 .bind(&derived_title)
-                .bind(&c.text)
+                .bind(&clean_text)
                 .execute(&mut *tx)
                 .await?;
                 if inserted.rows_affected() > 0 {
@@ -436,7 +442,7 @@ impl TranscriptDb {
             sqlx::query(
                 "INSERT INTO seen_uuids (uuid, session_id) VALUES ($1, $2) ON CONFLICT (uuid) DO NOTHING",
             )
-            .bind(u)
+            .bind(pg_clean(u))
             .bind(session_id)
             .execute(&mut *tx)
             .await?;
@@ -1198,10 +1204,14 @@ impl TranscriptDb {
             })?;
             for row in rows {
                 let (sid, title, dir, source, machine_id, date, first_ts, last_ts, cwd, model, meta_str) = row?;
-                let meta: Value = meta_str
-                    .as_deref()
-                    .and_then(|s| serde_json::from_str(s).ok())
-                    .unwrap_or_else(|| json!({}));
+                let sid = pg_clean(&sid);
+                let title_clean = pg_clean(title.as_deref().unwrap_or(&sid));
+                let meta: Value = pg_clean_json(
+                    meta_str
+                        .as_deref()
+                        .and_then(|s| serde_json::from_str(s).ok())
+                        .unwrap_or_else(|| json!({})),
+                );
                 sqlx::query(
                     r#"
                     INSERT INTO sessions (id, title, harness, host, state, date, first_ts, last_ts, cwd, model, dir, meta)
@@ -1210,24 +1220,35 @@ impl TranscriptDb {
                     "#,
                 )
                 .bind(&sid)
-                .bind(title.unwrap_or_else(|| sid.clone()))
-                .bind(machine_id)
+                .bind(&title_clean)
+                .bind(pg_clean_opt(machine_id.as_deref()))
                 .bind(normalize_state(source.as_deref().unwrap_or("archive")))
-                .bind(date)
+                .bind(pg_clean_opt(date.as_deref()))
                 .bind(first_ts.as_deref().and_then(valid_rfc3339))
                 .bind(last_ts.as_deref().and_then(valid_rfc3339))
-                .bind(cwd)
-                .bind(model)
-                .bind(dir)
+                .bind(pg_clean_opt(cwd.as_deref()))
+                .bind(pg_clean_opt(model.as_deref()))
+                .bind(pg_clean_opt(dir.as_deref()))
                 .bind(meta)
                 .execute(&self.pool)
                 .await?;
                 sessions_migrated += 1;
             }
         }
+        eprintln!("migrate-sqlite: sessions done ({sessions_migrated})");
 
-        // 2. Migrate embeddings (Float32 LE blobs -> pgvector halfvec(1024))
+        // 2. Migrate embeddings (Float32 LE blobs -> pgvector halfvec(1024)), skipping already-present keys in memory
+        let existing_emb: HashSet<(String, String)> = sqlx::query_as::<_, (String, String)>(
+            "SELECT content_hash, model FROM embeddings",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .collect();
+        eprintln!("migrate-sqlite: {} existing embeddings already in postgres", existing_emb.len());
+
         let mut embeddings_migrated = 0usize;
+        let mut embeddings_skipped = 0usize;
         {
             let mut stmt = conn.prepare("SELECT hash, model, vec FROM emb")?;
             let rows = stmt.query_map([], |r| {
@@ -1240,6 +1261,12 @@ impl TranscriptDb {
             let mut batch: Vec<(String, String, HalfVector)> = Vec::with_capacity(256);
             for row in rows {
                 let (hash, model, blob) = row?;
+                let hash = pg_clean(&hash);
+                let model = pg_clean(&model);
+                if existing_emb.contains(&(hash.clone(), model.clone())) {
+                    embeddings_skipped += 1;
+                    continue;
+                }
                 if blob.len() % 4 != 0 || blob.is_empty() {
                     continue;
                 }
@@ -1262,6 +1289,9 @@ impl TranscriptDb {
                         embeddings_migrated += 1;
                     }
                     tx.commit().await?;
+                    if embeddings_migrated % 5120 == 0 {
+                        eprintln!("migrate-sqlite: inserted {embeddings_migrated} new embeddings...");
+                    }
                 }
             }
             if !batch.is_empty() {
@@ -1280,8 +1310,19 @@ impl TranscriptDb {
                 tx.commit().await?;
             }
         }
+        eprintln!("migrate-sqlite: embeddings done (inserted={embeddings_migrated}, skipped={embeddings_skipped})");
 
-        // 3. Migrate chunks (creating placeholder file & session rows for doc-only entries)
+        // 3. Migrate chunks idempotently (clear any partial chunks from an earlier interrupted run)
+        let deleted_partial = sqlx::query(
+            "DELETE FROM chunks WHERE file_id IN (SELECT id FROM files WHERE note = 'migrated-from-sqlite')",
+        )
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        if deleted_partial > 0 {
+            eprintln!("migrate-sqlite: cleared {deleted_partial} partial chunks from previous attempt");
+        }
+
         let mut chunks_migrated = 0usize;
         let mut file_id_cache: HashMap<(String, String), i64> = HashMap::new();
         {
@@ -1299,8 +1340,8 @@ impl TranscriptDb {
                     r.get::<_, String>(6)?,
                     r.get::<_, Option<String>>(7)?,
                     r.get::<_, Option<String>>(8)?,
-                    r.get::<_, i32>(9)?,
-                    r.get::<_, i32>(10)?,
+                    r.get::<_, Option<i32>>(9)?,
+                    r.get::<_, Option<i32>>(10)?,
                     r.get::<_, String>(11)?,
                     r.get::<_, String>(12)?,
                 ))
@@ -1309,8 +1350,17 @@ impl TranscriptDb {
             let mut tx = self.pool.begin().await?;
             for row in rows {
                 let (file, grp, sid_opt, dir, title_opt, source, kind, date, ts, line_from, line_to, text, hash) = row?;
-                let sid = sid_opt.unwrap_or_else(|| grp.clone());
-                let title = title_opt.unwrap_or_else(|| sid.clone());
+                let file = pg_clean(&file);
+                let sid = pg_clean(sid_opt.as_deref().unwrap_or(&grp));
+                let title = pg_clean(title_opt.as_deref().unwrap_or(&sid));
+                let text = pg_clean(&text);
+                let kind = pg_clean(&kind);
+                let hash = pg_clean(&hash);
+                let dir_clean = pg_clean_opt(dir.as_deref());
+                let date_clean = pg_clean_opt(date.as_deref());
+                let ts_clean = pg_clean_opt(ts.as_deref());
+                let line_from = line_from.unwrap_or(0);
+                let line_to = line_to.unwrap_or(0);
 
                 let cache_key = (sid.clone(), file.clone());
                 let file_id = if let Some(&fid) = file_id_cache.get(&cache_key) {
@@ -1326,8 +1376,8 @@ impl TranscriptDb {
                     .bind(&sid)
                     .bind(&title)
                     .bind(normalize_state(source.as_deref().unwrap_or("archive")))
-                    .bind(&date)
-                    .bind(&dir)
+                    .bind(&date_clean)
+                    .bind(&dir_clean)
                     .execute(&mut *tx)
                     .await?;
 
@@ -1365,8 +1415,8 @@ impl TranscriptDb {
                 .bind(&kind)
                 .bind(line_from)
                 .bind(line_to)
-                .bind(&ts)
-                .bind(&date)
+                .bind(&ts_clean)
+                .bind(&date_clean)
                 .bind(&title)
                 .bind(&text)
                 .bind(&hash)
@@ -1379,10 +1429,26 @@ impl TranscriptDb {
                 if chunks_migrated % 2000 == 0 {
                     tx.commit().await?;
                     tx = self.pool.begin().await?;
+                    if chunks_migrated % 10000 == 0 {
+                        eprintln!("migrate-sqlite: migrated {chunks_migrated} chunks...");
+                    }
                 }
             }
             tx.commit().await?;
         }
+        eprintln!("migrate-sqlite: chunks done ({chunks_migrated})");
+
+        // Update file chunk counts for migrated files
+        sqlx::query(
+            r#"
+            UPDATE files f
+            SET chunk_count = sub.cnt
+            FROM (SELECT file_id, COUNT(*)::int AS cnt FROM chunks GROUP BY file_id) sub
+            WHERE f.id = sub.file_id AND f.note = 'migrated-from-sqlite'
+            "#,
+        )
+        .execute(&self.pool)
+        .await?;
 
         // 4. Migrate seen_uuids
         let mut uuids_migrated = 0usize;
@@ -1395,8 +1461,8 @@ impl TranscriptDb {
                 sqlx::query(
                     "INSERT INTO seen_uuids (uuid, session_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
                 )
-                .bind(u)
-                .bind(grp)
+                .bind(pg_clean(&u))
+                .bind(pg_clean(&grp))
                 .execute(&mut *tx)
                 .await?;
                 uuids_migrated += 1;
@@ -1407,10 +1473,12 @@ impl TranscriptDb {
             }
             tx.commit().await?;
         }
+        eprintln!("migrate-sqlite: uuids done ({uuids_migrated})");
 
         Ok(json!({
             "sessions": sessions_migrated,
             "embeddings": embeddings_migrated,
+            "embeddingsSkipped": embeddings_skipped,
             "chunks": chunks_migrated,
             "uuids": uuids_migrated,
         }))
@@ -1505,5 +1573,46 @@ fn push_filters(qb: &mut QueryBuilder<Postgres>, params: &SearchParams) {
         qb.push(" OR COALESCE(s.dir, '') ILIKE ");
         qb.push_bind(pat);
         qb.push(")");
+    }
+}
+
+/// PostgreSQL TEXT and JSONB forbid embedded NUL (`0x00`) bytes, whereas SQLite TEXT
+/// and raw tool outputs can contain them. Strip NUL bytes cleanly before binding.
+fn pg_clean(s: &str) -> String {
+    if s.contains('\0') {
+        s.replace('\0', "")
+    } else {
+        s.to_string()
+    }
+}
+
+fn pg_clean_opt(s: Option<&str>) -> Option<String> {
+    s.map(pg_clean)
+}
+
+fn pg_clean_json(v: Value) -> Value {
+    match v {
+        Value::String(s) => Value::String(pg_clean(&s)),
+        Value::Array(arr) => Value::Array(arr.into_iter().map(pg_clean_json).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, val)| (pg_clean(&k), pg_clean_json(val)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_nul_bytes_from_strings_and_json() {
+        assert_eq!(pg_clean("hello\0world\0!"), "helloworld!");
+        assert_eq!(pg_clean_opt(Some("a\0b")), Some("ab".to_string()));
+        assert_eq!(pg_clean_opt(None), None);
+        let cleaned = pg_clean_json(json!({"k\0ey": ["x\0y", {"nested": "z\0"}]}));
+        assert_eq!(cleaned, json!({"key": ["xy", {"nested": "z"}]}));
     }
 }

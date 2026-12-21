@@ -1,0 +1,49 @@
+[package]
+name = "transcript-db"
+version = "0.1.0"
+edition = "2024"
+description = "Standalone hybrid keyword + semantic searchable transcript database (CNPG Postgres 18 + pgvector + S3)"
+license = "MIT"
+
+[lib]
+name = "transcript_db"
+path = "src/lib.rs"
+
+[[bin]]
+name = "transcript-db-server"
+path = "src/bin/transcript-db-server.rs"
+
+[[bin]]
+name = "transcript-db"
+path = "src/bin/transcript-db.rs"
+
+[dependencies]
+anyhow = "1.0"
+axum = { version = "0.8", features = ["macros"] }
+bytes = "1.10"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive", "env"] }
+flate2 = "1.1"
+futures = "0.3"
+hex = "0.4"
+hmac = "0.12"
+http = "1.2"
+pgvector = { version = "0.4", features = ["halfvec", "sqlx"] }
+regex = "1.11"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "chrono", "json", "migrate", "macros"] }
+tempfile = "3.16"
+tokio = { version = "1.43", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+urlencoding = "2.1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
